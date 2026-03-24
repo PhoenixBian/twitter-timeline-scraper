@@ -1,32 +1,37 @@
-# Twitter Timeline Scraper
+# Twitter 信息流爬虫 Skill
 
-Pure CDP + Python asyncio. No pip install, no Selenium, no Puppeteer.
+一个 Claude Code Skill。告诉 Claude「帮我采集 Twitter 信息流」或「把这个博主的推文全扒下来」，它就会自己连接你的 Chrome、拦截 API、翻页采集、去重、输出统计。
 
-Connects to your Chrome via WebSocket, intercepts Twitter's GraphQL API responses, and paginates with cursor. Request pattern is identical to normal browsing — Twitter can't distinguish it from you scrolling.
+你不需要写一行代码。
 
-## What it does
+## 什么是 Skill
 
-**`scraper.py`** — Home timeline (For You / Following)
-- Intercepts `HomeTimeline` GraphQL response to capture auth headers
-- Fetches subsequent pages via `fetch()` in page context
-- Auto-refreshes page when recommendation pool is exhausted
-- Rate limit detection + auto-wait
-- Real-time JSONL output (crash-safe)
+Skill 是 Claude Code 的能力扩展包。一个 `.md` 文件定义了 Claude 在特定场景下应该怎么做——读什么文件、调什么工具、按什么流程执行。
 
-**`user_scraper.py`** — Any user's full tweet history
-- Navigates to user profile, captures `UserTweets` request
-- Supports batch: `python3 user_scraper.py @user1 @user2 @user3`
-- Gets up to ~3200 tweets per user (Twitter API limit)
+把 Skill 放进 `.claude/skills/` 目录，Claude 就学会了一项新技能。
 
-## Fields collected
+这个 Skill 教会 Claude 采集 Twitter 数据。
 
-Text, username, handle, followers, likes, retweets, replies, views, bookmarks, quotes, created_at, language, media URLs, hashtags, is_retweet, is_quote.
+## 设计哲学
 
-## Prerequisites
+**给目的和约束，不给步骤。** Skill 不是脚本——它告诉 Claude「你要达成什么」和「你不能做什么」，具体怎么做由模型自己决定。
 
-- Python 3.8+
-- `websockets` (usually pre-installed, or `pip install websockets`)
-- Chrome running with remote debugging:
+**自包含。** 脚本、数据、文档全在一个目录里。拿走就能用，不依赖外部。
+
+**工具跟着 Skill 长。** 使用过程中写的新工具自动归入 `scripts/`，下次调用时 Claude 会先检查已有工具，不重复造轮子。
+
+## 能做什么
+
+**采集 For You 信息流** — 拦截 HomeTimeline GraphQL 响应，用 fetch + cursor 翻页。推荐池耗尽自动刷新页面继续采。
+
+**采集任意博主全量推文** — 导航到博主页面，拦截 UserTweets 请求，支持批量。每人最多约 3200 条（Twitter API 上限）。
+
+**采集字段** — 推文文本、用户名、@handle、粉丝数、点赞、转发、回复、浏览量、书签、引用、创建时间、语言、媒体URL、hashtags、是否转推/引用。
+
+## 前置条件
+
+- Python 3.8+（`websockets` 库）
+- Chrome 开启远程调试：
 
 ```bash
 /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
@@ -34,59 +39,53 @@ Text, username, handle, followers, likes, retweets, replies, views, bookmarks, q
   --user-data-dir="$HOME/Chrome-Profiles/twitter" &
 ```
 
-Then log into Twitter in that Chrome window.
+在这个 Chrome 里登录 Twitter。
 
-## Usage
+## 安装
 
-### Home timeline
+把整个目录放到你的 Claude Code 项目的 `.claude/skills/` 下：
 
-```bash
-# Collect 500 tweets from For You
-python3 scraper.py -n 500
-
-# Collect from Following tab
-python3 scraper.py -n 500 --following
-
-# No limit (stops when pool exhausted)
-python3 scraper.py -n 99999
+```
+.claude/skills/twitter-scraper/
+├── SKILL.md          # Skill 定义
+├── scripts/
+│   ├── scraper.py    # 信息流采集
+│   └── user_scraper.py  # 博主采集
+└── output/           # 自动生成
 ```
 
-### User timelines
+## 使用
+
+在 Claude Code 里直接说：
+
+- 「帮我采 500 条 Twitter 信息流」
+- 「把 @elonmusk 的推文全扒下来」
+- 「批量采集这几个博主：@user1 @user2 @user3」
+
+或者直接跑脚本：
 
 ```bash
-# Single user
-python3 user_scraper.py @elonmusk
+# 信息流
+python3 scripts/scraper.py -n 500
 
-# Multiple users
-python3 user_scraper.py @user1 @user2 @user3
+# 单个博主
+python3 scripts/user_scraper.py @elonmusk
 
-# With tweet limit per user
-python3 user_scraper.py @elonmusk -n 100
+# 批量博主
+python3 scripts/user_scraper.py @user1 @user2 @user3
 ```
 
-### Output
+## 技术原理
 
-Results saved to `output/` as both `.jsonl` (real-time) and `.json` (final).
+通过 CDP（Chrome DevTools Protocol）WebSocket 连接已登录的 Chrome。在页面上下文里用 `fetch()` 调用 Twitter 的 GraphQL API，携带真实 session cookies。请求模式和正常刷信息流一模一样——Twitter 后端无法区分。
 
-Stats printed at the end: total tweets, engagement averages, language distribution, top 10 by likes.
+不导出 cookies，不硬编码 token（Bearer token 是 Twitter Web App 的公开固定值），认证来自你登录的 Chrome session。
 
-## How it works
+## 风控
 
-1. Connects to Chrome DevTools Protocol via WebSocket (port 9222)
-2. Navigates to `x.com/home` (or user profile)
-3. Enables `Network` domain, listens for `HomeTimeline`/`UserTweets` GraphQL requests
-4. Captures the request URL, headers, variables, and features
-5. Uses `Runtime.evaluate` to run `fetch()` in page context with the captured auth
-6. Paginates by extracting cursor from each response
-7. Deduplicates by tweet ID across all pages
+信息流：每 15 分钟约 150 次请求上限。3 秒间隔可采约 1500 条。
 
-No cookies are exported. No tokens are hardcoded (except Twitter's public Bearer token which is the same for everyone). Auth comes from your logged-in Chrome session.
-
-## Rate limits
-
-Home timeline: ~150 requests per 15 minutes. At 3s interval, you can collect ~1500 tweets before hitting the limit.
-
-User timeline: more lenient. 5 users x 3200 tweets each is fine in one session.
+博主：更宽松。一次 session 采 5 个博主 × 3200 条没问题。
 
 ## License
 
